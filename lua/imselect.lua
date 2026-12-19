@@ -22,18 +22,18 @@ local function is_windows()
 end
 
 -- FFI-based implementation (fastest)
-local ffi_available = false
+local ffi = nil
 local user32 = nil
 
 local function init_ffi()
-	local ok, ffi = pcall(require, "ffi")
+	local ok, lib = pcall(require, "ffi")
 	if not ok then
-    return false
+		return false
 	end
 
 	-- Define Windows API function signatures
 	local success, err = pcall(function()
-		ffi.cdef([[
+		lib.cdef([[
 			typedef void* HWND;
 			typedef unsigned int UINT;
 			typedef int WPARAM;
@@ -41,14 +41,16 @@ local function init_ffi()
 			typedef long LRESULT;
 
 			HWND GetForegroundWindow();
+			uint32_t __stdcall GetWindowThreadProcessId(HWND hWnd, uint32_t *processId);
+			void* __stdcall GetKeyboardLayout(uint32_t threadId);
 			LRESULT SendMessageA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 		]])
 
-		user32 = ffi.load("user32")
+		user32 = lib.load("user32")
 	end)
 
 	if success then
-		ffi_available = true
+		ffi = lib
 		return true
 	else
 		vim.notify("imSelect: FFI initialization failed: " .. tostring(err), vim.log.levels.DEBUG)
@@ -130,7 +132,7 @@ local function set_engine(engine)
 	end
 
 	-- Method 1: FFI (fastest)
-	if ffi_available and user32 then
+	if ffi and user32 then
 		local hwnd = user32.GetForegroundWindow()
 		user32.SendMessageA(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, tonumber(engine))
 		return
@@ -163,6 +165,66 @@ local function set_engine(engine)
 	)
 
 	vim.system({ "powershell", "-Command", ps_script })
+end
+
+local function query_current_engine()
+	if ffi and user32 then
+		local hwnd = user32.GetForegroundWindow()
+		if hwnd == nil then
+			return nil
+		end
+		local thread = user32.GetWindowThreadProcessId(hwnd, nil)
+		if thread == 0 then
+			return nil
+		end
+		local layout = user32.GetKeyboardLayout(thread)
+		if layout ~= nil then
+			-- Match the signed 32-bit IDs used by set_engine.
+			return tostring(tonumber(ffi.cast("int32_t", layout)))
+		end
+		return nil
+	end
+
+	local script = [[
+		$ErrorActionPreference = "Stop"
+		Add-Type -TypeDefinition '
+			using System;
+			using System.Runtime.InteropServices;
+			public class Layout {
+				[DllImport("user32.dll")]
+				public static extern IntPtr GetForegroundWindow();
+				[DllImport("user32.dll")]
+				public static extern uint GetWindowThreadProcessId(IntPtr hwnd, IntPtr processId);
+				[DllImport("user32.dll")]
+				public static extern IntPtr GetKeyboardLayout(uint threadId);
+				public static int SignedId(IntPtr layout) { return unchecked((int)layout.ToInt64()); }
+			}
+		'
+		$hwnd = [Layout]::GetForegroundWindow()
+		if ($hwnd -eq [IntPtr]::Zero) { exit 1 }
+		$thread = [Layout]::GetWindowThreadProcessId($hwnd, [IntPtr]::Zero)
+		if ($thread -eq 0) { exit 1 }
+		$layout = [Layout]::GetKeyboardLayout($thread)
+		if ($layout -eq [IntPtr]::Zero) { exit 1 }
+		[Layout]::SignedId($layout)
+	]]
+	local result = vim.system({ "powershell", "-NoProfile", "-NonInteractive", "-Command", script }):wait(5000)
+	if result.code == 0 then
+		return vim.trim(result.stdout):match("^%-?%d+$")
+	end
+end
+
+function M.get_current_engine()
+	if not is_windows() then
+		vim.notify("imSelect: This plugin only works on Windows", vim.log.levels.WARN)
+		return nil
+	end
+	local ok, engine = pcall(query_current_engine)
+	if not ok or not engine then
+		vim.notify("imSelect: Unable to read the current input method ID", vim.log.levels.WARN)
+		return nil
+	end
+	return engine
 end
 
 -- Switch to insert mode input engine
@@ -306,6 +368,18 @@ function M.setup(opts)
 	vim.api.nvim_create_user_command("ImSelectToggle", M.toggle, {
 		desc = "Toggle imSelect on/off",
 	})
+
+	vim.api.nvim_create_user_command("ImSelectCurrent", function()
+		if not vim.bo.modifiable then
+			vim.notify("imSelect: The current buffer is not modifiable", vim.log.levels.WARN)
+			return
+		end
+
+		local engine = M.get_current_engine()
+		if engine then
+			vim.api.nvim_put({ "'" .. engine .. "'" }, "c", false, false)
+		end
+	end, { desc = "Insert the current Windows input method ID in single quotes" })
 
 	-- Setup key mappings if not disabled
 	if not config.no_mappings then

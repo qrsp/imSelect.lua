@@ -63,11 +63,15 @@ nmap <C-A-I><C-A-O> <Plug>ImSelectEnginePrev
 The Lua version also provides user commands:
 
 - `:ImSelectToggle` - Toggle imSelect on/off
+- `:ImSelectCurrent` - Insert the current Windows input method ID in single quotes before the character under the cursor
 
 ## Functions (Neovim Lua)
 
 ```lua
 local imselect = require('imselect')
+
+-- Get the current input method ID as a string, or nil on failure
+local id = imselect.get_current_engine()
 
 -- Toggle on/off
 imselect.toggle()
@@ -81,14 +85,22 @@ imselect.normal_select(1)  -- next
 imselect.normal_select(-1) -- previous
 ```
 
-## How to find keyboard layout ID
+## Insert the current keyboard layout ID
 
-```bash
-pip install pywin32
+In Neovim on Windows, leave automatic switching off and select the input method
+you want to use. In your configuration, place the cursor where you want the ID.
+The `|` below marks the insertion point between two spaces.
+
+```lua
+insert_engines = { | },
 ```
 
-```python
-import win32api
-im_list = win32api.GetKeyboardLayoutList()
-print(im_list)
+Run `:ImSelectCurrent`. For example, if the ID is `-534772732`, the line becomes
+
+```lua
+insert_engines = { '-534772732' },
 ```
+
+The command adds no spaces or commas and leaves the clipboard unchanged.
+Press `u` to undo the insertion. If the buffer is unmodifiable or the ID
+cannot be read, the command warns you and leaves the text unchanged.
